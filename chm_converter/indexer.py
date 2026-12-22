@@ -2,75 +2,63 @@ import asyncio
 import gc
 import json
 import os
+import re
 from typing import Dict, Optional
+from urllib.parse import quote
 
 import aiofiles
 from bs4 import BeautifulSoup
 
-from .encoding import read_file_with_encoding
-from .extractor import find_html_folder
+from .encoding import read_html
 from .html_processor import extract_keywords, extract_page_title
+from .source_tree import PageMap, SourceTree
 
 
-def _collect_html_files(html_folder: str) -> list[str]:
-    """Return relative paths of all HTML files under *html_folder* (recursive)."""
-    found = []
-    for root, _, files in os.walk(html_folder):
-        for name in files:
-            if name.lower().endswith((".htm", ".html")):
-                rel = os.path.relpath(os.path.join(root, name), html_folder)
-                found.append(rel.replace("\\", "/"))  # normalise to forward slashes
-    return found
+_TITLE_END = re.compile("</title>", re.IGNORECASE)
+
+
+def _page_title(html: str) -> Optional[str]:
+    """Return the page title, parsing only the start of the page when possible."""
+    end = _TITLE_END.search(html)
+    if end:
+        title = extract_page_title(BeautifulSoup(html[:end.end()], "html.parser"))
+        if title:
+            return title
+    return extract_page_title(BeautifulSoup(html, "html.parser"))
 
 
 async def build_file_dictionary(
-    input_folder: str,
+    tree: SourceTree,
+    pages: PageMap,
     version: Optional[str] = None,
-    preserve_structure: bool = False,
     batch_size: int = 100,
 ) -> Dict:
-    """Scan all HTML files in *input_folder* (recursively) and build a title map.
-
-    Dictionary keys are:
-      - ``preserve_structure=False``: bare filename stem (e.g. ``"MyClass"``)
-      - ``preserve_structure=True``:  relative path stem  (e.g. ``"api/MyClass"``)
+    """Return ``{page id: {title, filename, version}}`` for every page.
 
     Processing is batched to keep memory usage bounded on large CHM files.
     """
-    html_folder = find_html_folder(input_folder)
-    if not html_folder:
-        print(f"No HTML files found in: {input_folder}")
-        return {}
-
-    file_list = _collect_html_files(html_folder)
+    file_list = list(pages.outputs)
     print(f"Building dictionary from {len(file_list)} HTML files...")
 
     semaphore = asyncio.Semaphore(20)
     file_dictionary: Dict = {}
 
-    async def _process(rel_path: str):
-        abs_path = os.path.join(html_folder, rel_path)
-        if preserve_structure:
-            key = os.path.splitext(rel_path)[0]          # e.g. "api/MyClass"
-        else:
-            key = os.path.splitext(os.path.basename(rel_path))[0]  # e.g. "MyClass"
+    async def _process(page: str):
         try:
             async with semaphore:
-                html = await read_file_with_encoding(abs_path)
-            soup = BeautifulSoup(html, "html.parser")
-            title = extract_page_title(soup) or "Untitled Document"
+                html = await read_html(tree.path(page))
+            title = _page_title(html) or "Untitled Document"
         except Exception as exc:
-            print(f"Error reading {abs_path} for dictionary: {exc}")
+            print(f"Error reading {page} for dictionary: {exc}")
             title = "Error Document"
-        entry = {"title": title, "filename": key + ".md"}
+        entry = {"title": title, "filename": pages.outputs[page]}
         if version:
             entry["version"] = version
-        return key, entry
+        return pages.page_id(page), entry
 
     for i in range(0, len(file_list), batch_size):
         batch = file_list[i: i + batch_size]
-        results = await asyncio.gather(*[_process(f) for f in batch])
-        for key, info in results:
+        for key, info in await asyncio.gather(*[_process(f) for f in batch]):
             file_dictionary[key] = info
         if (i // batch_size + 1) % 10 == 0:
             gc.collect()
@@ -117,7 +105,7 @@ async def create_index_files(
         key=lambda x: x[1]["title"].lower(),
     )
     async with aiofiles.open(md_path, "w", encoding="utf-8") as f:
-        heading = f"# Documentation Index — Version {version}" if version else "# Documentation Index"
+        heading = "# Documentation Index" + (f" — Version {version}" if version else "")
         await f.write(heading + "\n\n")
 
         first_letters = sorted(
@@ -136,6 +124,7 @@ async def create_index_files(
             if letter != current_letter:
                 current_letter = letter
                 await f.write(f"\n## {letter}\n<a id='{letter.lower()}'></a>\n\n")
-            await f.write(f"- [{title}](../data/{info['filename']})\n")
+            label = title.replace("[", "\\[").replace("]", "\\]")
+            await f.write(f"- [{label}](../data/{quote(info['filename'])})\n")
 
     print(f"Created index: {md_path}")

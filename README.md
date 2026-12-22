@@ -1,39 +1,22 @@
 # CHM to Markdown Converter
 
-A Python utility for converting Compiled HTML Help (`.chm`) files into clean Markdown, with built-in support for multiple document types through a profile system.
+Turns any Compiled HTML Help (`.chm`) file into clean Markdown, one file per page, with an index for search and AI tools.
 
-Originally built for Autodesk Revit API documentation; the generic profile works with any CHM file.
+It works with help files from any generator — it is checked against the Python, PuTTY, AutoHotkey and 7-Zip manuals — and has an extra profile for Autodesk Revit API documentation.
 
 ## Features
 
-- **Profile-based conversion** — `generic` profile for any CHM, `revit` profile for Autodesk Revit API docs
-- **Auto encoding detection** — handles UTF-8, GB18030, GBK, GB2312, and more via `chardet`
-- **Cross-platform 7-Zip detection** — finds `7z`/`7za`/`7zz` on PATH (Windows, Linux, macOS)
-- **Flexible CHM structure support** — handles `html/` subdirectory, flat, and deeply nested layouts (e.g. DirectX SDK)
-- **`--preserve-structure`** — optionally mirrors the CHM's internal folder hierarchy in the output instead of flattening everything into `data/`
-- **Code block preservation** — detects language from class names and named divs; supports C#, VB, C++, F#, Python, Java, JS/TS, Bash, SQL, XML, JSON
-- **Table normalization** — cleans and re-formats Markdown tables
-- **Index generation** — produces `file_index.json`, `id_lookup.json`, and `index.md` for search and AI integration
-- **Async + batched processing** — bounded concurrency and periodic GC prevent memory overflow on large CHM files (6 000+ pages)
+- **Every page is kept** — pages with the same name in different folders do not overwrite each other, and a page that fails to convert is reported
+- **Links between pages keep working** — including links with an `#anchor`, different letter case, `\` separators and `ms-its:` addresses
+- **Encoding detection** — byte-order mark, UTF-8, the charset the page declares, then `chardet`; covers Chinese, Japanese, Korean, Cyrillic, Vietnamese and Western code pages
+- **Code blocks** — kept exactly as written, with the language read from class names
+- **Tables** — data tables become Markdown tables; tables used only for page layout become normal text
+- **Images** — copied from the CHM, stored once each
+- **Index files** — `file_index.json`, `id_lookup.json` and `index.md`
+- **Large files** — bounded concurrency; tried on a CHM with 28,796 pages
+- **Profiles** — `generic` for any CHM, `revit` for Autodesk Revit API docs, or your own
 
-## Project Structure
-
-```
-chm_converter/           # Core package
-├── config.py            # ConversionConfig dataclass + built-in profiles
-├── encoding.py          # Encoding detection (chardet + CJK fallbacks)
-├── extractor.py         # CHM extraction via 7-Zip; HTML folder detection
-├── html_processor.py    # HTML cleaning, link rewriting, code block extraction
-├── md_converter.py      # HTML → Markdown conversion + post-processing
-├── indexer.py           # File dictionary building + index file generation
-└── pipeline.py          # High-level async pipeline (process_chm_file, process_all_chm_files)
-
-chm_to_markdown.py       # CLI entry point
-resources/               # Place CHM files here
-output/                  # Generated Markdown (created automatically)
-```
-
-### Output layout
+## Output
 
 ```
 output/
@@ -42,11 +25,14 @@ output/
     │   ├── file_index.json   # id → {title, filename, version}
     │   ├── id_lookup.json    # lowercase id → {title, filename, keywords, version}
     │   └── index.md          # alphabetical navigation page
-    └── data/
-        ├── Topic1.md
-        ├── Topic2.md
-        └── ...
+    ├── data/
+    │   ├── Topic1.md
+    │   ├── Topic2.md
+    │   └── ...
+    └── images/
 ```
+
+By default all pages go into one folder. When two pages share a name, each is named after its folder path, for example `library-index.md`. Use `--preserve-structure` to keep the folders of the CHM.
 
 ## Requirements
 
@@ -59,6 +45,12 @@ output/
 ## Installation
 
 ```bash
+pip install git+https://github.com/DTDucas/chm-converter.git
+```
+
+Or from a checkout:
+
+```bash
 git clone https://github.com/DTDucas/chm-converter.git
 cd chm-converter
 pip install -r requirements.txt
@@ -66,50 +58,47 @@ pip install -r requirements.txt
 
 ## Usage
 
-Place `.chm` files in the `resources/` folder, then run:
-
 ```bash
-# Interactive menu (lists available CHM files)
-python chm_to_markdown.py
+# Convert one or more files into output/
+chm-converter docs.chm
 
-# Convert a single file
-python chm_to_markdown.py --single resources/docs.chm
+# Choose the output folder and keep the folders of the CHM
+chm-converter docs.chm --output docs-md --preserve-structure
 
-# Convert all CHM files in resources/
-python chm_to_markdown.py --all
+# Convert every CHM file in resources/, or pick one from a menu
+chm-converter --all
+chm-converter
 
-# Use the Revit API profile (strips Revit help-viewer boilerplate)
-python chm_to_markdown.py --all --profile revit
-
-# Preserve the original folder hierarchy inside data/ (e.g. for DirectX SDK)
-python chm_to_markdown.py --single resources/directx_sdk.chm --preserve-structure
-
-# Keep extracted HTML for debugging
-python chm_to_markdown.py --single resources/docs.chm --keep-html
-
-# Tune performance
-python chm_to_markdown.py --all --workers 4 --batch-size 25 --semaphore 10
+# Revit API documentation
+chm-converter RevitAPI.chm --profile revit
 ```
+
+From a checkout, use `python chm_to_markdown.py` instead of `chm-converter`.
+
+The exit code is 0 only when every page was converted.
 
 ### CLI arguments
 
-| Argument               | Short | Default   | Description                                                     |
-| ---------------------- | ----- | --------- | --------------------------------------------------------------- |
-| `--single FILE`        | `-s`  | —         | Convert a single CHM file                                       |
-| `--all`                | `-a`  | —         | Convert all CHM files in `resources/`                           |
-| `--profile`            | `-p`  | `generic` | Conversion profile: `generic` or `revit`                        |
-| `--keep-html`          | `-k`  | off       | Retain extracted HTML after conversion                          |
-| `--workers N`          | `-w`  | `8`       | Thread-pool size for CPU-bound conversion                       |
-| `--batch-size N`       | `-b`  | `50`      | Files processed per async batch                                 |
-| `--semaphore N`        | —     | `20`      | Max concurrent I/O operations                                   |
-| `--preserve-structure` | —     | off       | Mirror CHM folder hierarchy in `data/`; preserve relative links |
+| Argument               | Short | Default   | Description                                         |
+| ---------------------- | ----- | --------- | --------------------------------------------------- |
+| `FILE ...`             | —     | —         | CHM files to convert                                |
+| `--single FILE`        | `-s`  | —         | Same as `FILE`                                      |
+| `--all`                | `-a`  | —         | Convert all CHM files in `resources/`               |
+| `--output DIR`         | `-o`  | `output`  | Folder for the Markdown files                       |
+| `--profile`            | `-p`  | `generic` | Conversion profile: `generic` or `revit`            |
+| `--preserve-structure` | —     | off       | Keep the folders of the CHM in `data/`              |
+| `--no-remote-images`   | —     | off       | Do not download images that pages load from the web |
+| `--keep-html`          | `-k`  | off       | Keep the extracted HTML in `extracted/`             |
+| `--workers N`          | `-w`  | `8`       | Thread-pool size for CPU-bound conversion           |
+| `--batch-size N`       | `-b`  | `50`      | Files processed per async batch                     |
+| `--semaphore N`        | —     | `20`      | Max concurrent I/O operations                       |
 
 ## Profiles
 
-| Profile   | Description                                                                                                            |
-| --------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `generic` | Minimal cleanup — works with any CHM file                                                                              |
-| `revit`   | Strips Autodesk Revit help-viewer UI chrome (collapsible regions, feedback links, code-tab toolbars, boilerplate text) |
+| Profile   | Description                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| `generic` | Works with any CHM file                                                                         |
+| `revit`   | Removes the Autodesk Revit help-viewer controls and turns its section titles into real headings |
 
 Custom profiles can be created programmatically:
 
@@ -120,6 +109,7 @@ import asyncio
 
 cfg = ConversionConfig(
     classes_to_remove=["my-nav-bar", "site-footer"],
+    heading_classes={"section-title": 2},
     ids_to_remove=["cookie-banner"],
     cleanup_patterns=[
         (r"Rate this article.*?---", "---"),
@@ -129,24 +119,40 @@ cfg = ConversionConfig(
 asyncio.run(process_chm_file("docs.chm", "extracted", "output", cfg=cfg))
 ```
 
-## AI Integration
+## Using the output with AI tools
 
-The `core/` folder is designed for RAG and AI search pipelines:
+Point the tool at `output/<name>/`. Editors such as Cursor and assistants such as Claude Code can search the files once the folder is inside the project they work on.
 
-- `file_index.json` — maps every file ID to its title, filename, and version
-- `id_lookup.json` — lowercase-keyed with extracted keyword lists for full-text search
-- `index.md` — human-readable alphabetical index with anchor links
+- `file_index.json` — maps every page id to its title, filename, and version
+- `id_lookup.json` — lowercase-keyed with keywords taken from the titles
+- `index.md` — human-readable alphabetical index
+
+## Checking a conversion
+
+```bash
+python tools/check_conversion.py docs.chm
+```
+
+Compares the Markdown with the HTML inside the CHM: pages written, words kept, links that point nowhere. It prints counts only, so you can attach the result to an issue even when the file itself is confidential.
 
 ## Troubleshooting
 
-| Problem                                         | Solution                                                                                   |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `7z not found`                                  | Install 7-Zip and ensure it is on `PATH`; see Requirements above                           |
-| Empty output / `No HTML files found`            | CHM uses a nested folder layout — add `--preserve-structure` to enable recursive traversal |
-| Revit 2025+ pages contain only a title, no body | Fixed in current version: `TopicContent` is no longer stripped from the Revit profile      |
-| Garbled CJK text                                | The tool auto-detects encoding via `chardet`; try `--profile generic` if issues persist    |
-| Memory errors on large CHM                      | Reduce `--workers` and `--batch-size`                                                      |
-| Permission errors                               | Run the terminal with administrator / sudo privileges                                      |
+| Problem               | Solution                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `7z not found`        | Install 7-Zip and ensure it is on `PATH`; see Requirements above                               |
+| `No HTML files found` | The CHM holds no HTML pages; run with `--keep-html` and look in `extracted/`                   |
+| Garbled text          | Open an issue with the output of `tools/check_conversion.py` and the charset the page declares |
+| Memory errors         | Reduce `--workers` and `--batch-size`                                                          |
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+ruff check .
+```
+
+The tests use small hand-written pages and do not need 7-Zip. Please do not add vendor documentation to the repository.
 
 ## License
 
@@ -162,3 +168,5 @@ Author: [dtducas.com](https://dtducas.com)
 ### Contributors
 
 - **Jiangxumin** — Chinese encoding support, cross-platform 7-Zip detection, memory-safe batch processing ([PR #11](https://github.com/DTDucas/chm-converter/pull/11))
+- **GRMagic** — Image extraction ([PR #12](https://github.com/DTDucas/chm-converter/pull/12))
+- **k4kfh** — Proposed recursive folder traversal and the preserved folder structure ([PR #6](https://github.com/DTDucas/chm-converter/pull/6))
