@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chm-converter"
+version = "2.0.0.dev0"
+description = "Convert Compiled HTML Help (CHM) files to Markdown for search and AI tools"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Duong Tran Quang (DTDucas)", email = "baymax.contact@gmail.com" }]
+requires-python = ">=3.10"
+keywords = ["chm", "markdown", "html-help", "documentation", "rag"]
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[project.scripts]
+chm-converter = "chm_converter.cli:run"
+
+[project.urls]
+Homepage = "https://dtducas.com/projects/chm-converter"
+Repository = "https://github.com/DTDucas/chm-converter"
+Issues = "https://github.com/DTDucas/chm-converter/issues"
+
+[tool.setuptools]
+packages = ["chm_converter"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
