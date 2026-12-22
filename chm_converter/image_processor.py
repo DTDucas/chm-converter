@@ -1,7 +1,7 @@
 """Resolve, download, and materialize images referenced by CHM documentation.
 
 Images can come from three sources:
-  - Local files extracted from the CHM (relative/absolute paths).
+  - Files in the CHM, looked up in its own file list.
   - Remote URLs (``http://`` / ``https://``).
   - Inline ``data:`` URIs.
 
@@ -19,6 +19,8 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import requests
+
+from .source_tree import SourceTree
 
 # Map of MIME type -> file extension (including the leading dot).
 MIME_TO_EXT = {
@@ -61,9 +63,17 @@ def _ext_from_url(url: str) -> Optional[str]:
 class ImageStore:
     """Materializes images into a single flat directory, deduplicated by MD5."""
 
-    def __init__(self, images_folder: str, timeout: int = 15):
+    def __init__(
+        self,
+        images_folder: str,
+        tree: SourceTree,
+        timeout: int = 15,
+        allow_remote: bool = True,
+    ):
         self.images_folder = images_folder
+        self.tree = tree
         self.timeout = timeout
+        self.allow_remote = allow_remote
         self._lock = threading.Lock()
         self._known_hashes = set()
         os.makedirs(images_folder, exist_ok=True)
@@ -83,34 +93,30 @@ class ImageStore:
         return filename
 
     # -- sources -------------------------------------------------------------
-    def process_local(self, src: str, html_file_path: str) -> Optional[str]:
-        """Resolve *src* relative to *html_file_path* and store the file."""
-        try:
-            base_dir = os.path.dirname(html_file_path)
-            clean_src = src.split("#")[0].split("?")[0]
-            local_path = os.path.normpath(os.path.join(base_dir, clean_src))
-            if not os.path.isfile(local_path):
-                print(f"Image not found locally: {local_path}")
-                return None
-            ext = os.path.splitext(local_path)[1].lower()
-            if ext not in SUPPORTED_EXTENSIONS:
-                ext = ext or ".png"
-            with open(local_path, "rb") as f:
-                content = f.read()
-            return self._save(content, ext)
-        except Exception as exc:
-            print(f"Error reading local image '{src}': {exc}")
+    def process_local(self, src: str, page: str) -> Optional[str]:
+        """Store the image *src* refers to on *page*, if the CHM contains it."""
+        found = self.tree.resolve(src, page)
+        if not found:
+            print(f"Image not in the CHM: {src} (on {page})")
             return None
+        with open(self.tree.path(found[0]), "rb") as f:
+            content = f.read()
+        return self._save(content, os.path.splitext(found[0])[1].lower() or ".png")
 
     def process_remote(self, url: str) -> Optional[str]:
-        """Download *url* and store the resulting binary content."""
+        """Download *url* and store it, if remote images are allowed."""
+        if not self.allow_remote:
+            return None
         try:
             response = requests.get(url, timeout=self.timeout)
             response.raise_for_status()
             content = response.content
+            content_type = response.headers.get("Content-Type", "")
+            if not content_type.lower().startswith("image/"):
+                print(f"Not an image: '{url}' ({content_type or 'no content type'})")
+                return None
             ext = _ext_from_url(url)
             if not ext:
-                content_type = response.headers.get("Content-Type", "")
                 ext = _ext_from_mime(content_type)
             if not ext:
                 ext = ".png"
@@ -142,15 +148,12 @@ class ImageStore:
             return None
 
     # -- dispatch --------------------------------------------------------
-    def process(self, src: str, html_file_path: Optional[str]) -> Optional[str]:
-        """Materialize *src* and return the stored filename, or *None* on failure."""
+    def process(self, src: str, page: str) -> Optional[str]:
+        """Store *src* as used on *page* and return its filename, or *None*."""
         if not src:
             return None
         if src.startswith("data:"):
             return self.process_data_uri(src)
-        parsed = urlparse(src)
-        if parsed.scheme in ("http", "https"):
+        if urlparse(src).scheme in ("http", "https"):
             return self.process_remote(src)
-        if html_file_path:
-            return self.process_local(src, html_file_path)
-        return None
+        return self.process_local(src, page)

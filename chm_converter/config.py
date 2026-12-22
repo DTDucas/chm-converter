@@ -13,14 +13,19 @@ class ConversionConfig:
 
     # HTML tags to strip entirely (content discarded)
     tags_to_remove: List[str] = field(default_factory=lambda: [
-        "iframe", "object", "script", "br", "meta", "link", "input",
+        "iframe", "object", "script", "meta", "link", "input",
     ])
 
     # CSS classes whose elements are stripped
-    classes_to_remove: List[str] = field(default_factory=list)
+    # (headerlink: the "¶" Sphinx puts after every heading)
+    classes_to_remove: List[str] = field(default_factory=lambda: ["headerlink"])
 
     # Element IDs whose elements are stripped
     ids_to_remove: List[str] = field(default_factory=list)
+
+    # CSS classes whose elements are section titles, mapped to a heading level.
+    # Used for CHM viewers that style titles without heading tags.
+    heading_classes: Dict[str, int] = field(default_factory=dict)
 
     # Maps div/@id values to fenced-code language names.
     # Used for CHM viewers that wrap code samples in named divs.
@@ -35,7 +40,7 @@ class ConversionConfig:
     ignore_links: bool = False
     ignore_images: bool = False
     ignore_tables: bool = False
-    single_line_break: bool = True
+    single_line_break: bool = False
     unicode_snob: bool = True
 
 
@@ -47,8 +52,6 @@ DEFAULT_CONFIG = ConversionConfig()
 
 REVIT_CONFIG = ConversionConfig(
     classes_to_remove=[
-        "collapsibleAreaRegion",
-        "collapsibleRegionTitle",
         "collapseToggle",
         "codeSnippetContainerTab",
         "codeSnippetToolBar",
@@ -65,6 +68,8 @@ REVIT_CONFIG = ConversionConfig(
         "userDataCache",
         "HT_MailLink",
     ],
+    # Section titles such as Syntax, Parameters, Remarks and See Also
+    heading_classes={"collapsibleRegionTitle": 2},
     # Revit help viewer wraps code samples in divs with these IDs
     code_div_lang_map={
         "IDAB_code_Div1": "csharp",
